@@ -1,0 +1,757 @@
+'use client';
+
+import { useState, useEffect, useRef } from 'react';
+import { useParams, useRouter } from 'next/navigation';
+import Link from 'next/link';
+import Image from 'next/image';
+import { motion, AnimatePresence } from 'framer-motion';
+import { gsap } from 'gsap';
+import { ScrollTrigger } from 'gsap/ScrollTrigger';
+import Navbar from '@/components/layout/Navbar';
+import Footer from '@/components/layout/Footer';
+import { useCartStore } from '@/hooks/useCart';
+
+gsap.registerPlugin(ScrollTrigger);
+
+// ─── Types ─────────────────────────────────────────────────────────────────────
+
+interface ProductImage {
+  id:      string;
+  url:     string;
+  altText: string;
+}
+
+interface AIImage {
+  id:        string;
+  url:       string;
+  modelType: 'child' | 'teen' | 'male_adult' | 'female_adult';
+}
+
+interface Product {
+  id:          string;
+  name:        string;
+  slug:        string;
+  brand:       string;
+  description: string;
+  price:       number;
+  compareAt:   number | null;
+  badge:       'New' | 'Sale' | 'Hot' | null;
+  category:    string;
+  colors:      { hex: string; name: string }[];
+  sizes:       string[];
+  images:      ProductImage[];
+  aiImages:    AIImage[];
+  stock:       number;
+  rating:      number;
+  reviewCount: number;
+  bgColor:     string;
+  details:     string[];
+  care:        string[];
+}
+
+// ─── Mock Product (replace with Prisma fetch) ─────────────────────────────────
+
+const MOCK_PRODUCT: Product = {
+  id:          '1',
+  name:        'Midnight Silk Dress',
+  slug:        'midnight-silk-dress',
+  brand:       'LUXE Women',
+  description: 'Crafted from 100% pure silk, this midnight dress embodies effortless luxury. The fluid silhouette drapes beautifully over every curve, making it perfect for evening events or elevated everyday wear. Hand-finished seams and a concealed side zipper ensure a flawless look from every angle.',
+  price:       189,
+  compareAt:   260,
+  badge:       'Sale',
+  category:    'women',
+  bgColor:     '#0D0820',
+  colors: [
+    { hex: '#1A1A2E', name: 'Midnight Blue' },
+    { hex: '#C9A84C', name: 'Gold'          },
+    { hex: '#8B3A2A', name: 'Bordeaux'      },
+    { hex: '#2D2D2D', name: 'Onyx'          },
+  ],
+  sizes:  ['XS', 'S', 'M', 'L', 'XL'],
+  stock:  12,
+  rating: 4.9,
+  reviewCount: 38,
+  images: [
+    { id:'1', url:'', altText:'Midnight Silk Dress — Front view'   },
+    { id:'2', url:'', altText:'Midnight Silk Dress — Back view'    },
+    { id:'3', url:'', altText:'Midnight Silk Dress — Detail view'  },
+    { id:'4', url:'', altText:'Midnight Silk Dress — Side view'    },
+  ],
+  aiImages: [
+    { id:'ai1', url:'', modelType:'female_adult' },
+    { id:'ai2', url:'', modelType:'female_adult' },
+    { id:'ai3', url:'', modelType:'teen'         },
+  ],
+  details: [
+    '100% Pure Silk',
+    'Concealed side zipper',
+    'Hand-finished seams',
+    'Fully lined',
+    'Length: 120cm / 47in',
+    'Model is 175cm wearing size S',
+  ],
+  care: [
+    'Dry clean only',
+    'Do not bleach',
+    'Low iron on reverse',
+    'Store hanging',
+  ],
+};
+
+const RELATED_PRODUCTS = [
+  { id:'2', name:'Satin Evening Gown',   slug:'satin-evening-gown',   price:320, compareAt:420, bgColor:'#1A0525', badge:'Sale' as const },
+  { id:'3', name:'Linen Summer Set',     slug:'linen-summer-set',     price:145, compareAt:null, bgColor:'#1A1500', badge:'New' as const  },
+  { id:'4', name:'Luxury Knit Sweater',  slug:'luxury-knit-sweater',  price:220, compareAt:280, bgColor:'#1A0A0A', badge:'Sale' as const },
+  { id:'5', name:'Classic Wrap Blouse',  slug:'classic-wrap-blouse',  price:98,  compareAt:null, bgColor:'#0D1020', badge:'New' as const  },
+];
+
+const AI_MODEL_LABELS: Record<string, string> = {
+  child:        'Child Model',
+  teen:         'Teen Model',
+  male_adult:   'Male Model',
+  female_adult: 'Female Model',
+};
+
+// ─── Star Rating ───────────────────────────────────────────────────────────────
+
+function StarRating({ rating, size = 14 }: { rating: number; size?: number }) {
+  return (
+    <div className="flex items-center gap-0.5">
+      {Array.from({ length: 5 }).map((_, i) => (
+        <svg key={i} width={size} height={size} viewBox="0 0 24 24"
+          fill={i < Math.round(rating) ? '#C9A84C' : 'none'}
+          stroke={i < Math.round(rating) ? '#C9A84C' : '#444'}
+          strokeWidth="1.5">
+          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+        </svg>
+      ))}
+    </div>
+  );
+}
+
+// ─── Image Gallery ─────────────────────────────────────────────────────────────
+
+function ImageGallery({ product }: { product: Product }) {
+  const [active, setActive]  = useState(0);
+  const [zoomed, setZoomed]  = useState(false);
+  const [aiTab,  setAiTab]   = useState(false);
+  const mainRef = useRef<HTMLDivElement>(null);
+
+  const allImages = aiTab
+    ? product.aiImages.map(ai => ({ id: ai.id, url: ai.url, altText: AI_MODEL_LABELS[ai.modelType] }))
+    : product.images;
+
+  useEffect(() => setActive(0), [aiTab]);
+
+  return (
+    <div className="flex flex-col gap-3">
+
+      {/* Tab toggle — Product Photos / AI Model Photos */}
+      {product.aiImages.length > 0 && (
+        <div className="flex border border-zinc-800 w-fit">
+          {[
+            { label: 'Product Photos', val: false },
+            { label: 'Model Photos',   val: true  },
+          ].map(t => (
+            <button
+              key={String(t.val)}
+              onClick={() => setAiTab(t.val)}
+              className={`text-[0.65rem] tracking-[0.2em] uppercase px-4 py-2
+                transition-colors duration-200
+                ${aiTab === t.val
+                  ? 'bg-zinc-800 text-gold'
+                  : 'text-zinc-500 hover:text-zinc-300'}`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="flex gap-3">
+        {/* Thumbnails */}
+        <div className="flex flex-col gap-2 w-16 shrink-0">
+          {allImages.map((img, i) => (
+            <button
+              key={img.id}
+              onClick={() => setActive(i)}
+              className={`relative w-16 h-20 overflow-hidden border transition-colors duration-150
+                ${active === i ? 'border-gold' : 'border-zinc-800 hover:border-zinc-600'}`}
+              aria-label={img.altText}
+            >
+              {img.url ? (
+                <Image src={img.url} alt={img.altText} fill className="object-cover" sizes="64px" />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center text-[0.5rem]
+                  text-zinc-600 tracking-widest uppercase text-center p-1"
+                  style={{ background: product.bgColor }}>
+                  {i + 1}
+                </div>
+              )}
+            </button>
+          ))}
+        </div>
+
+        {/* Main image */}
+        <div
+          ref={mainRef}
+          className="relative flex-1 overflow-hidden cursor-zoom-in"
+          style={{ aspectRatio: '3/4' }}
+          onClick={() => setZoomed(true)}
+        >
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={`${aiTab}-${active}`}
+              initial={{ opacity: 0, scale: 1.04 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.35 }}
+              className="absolute inset-0"
+              style={{ background: product.bgColor }}
+            >
+              {allImages[active]?.url ? (
+                <Image
+                  src={allImages[active].url}
+                  alt={allImages[active].altText}
+                  fill
+                  className="object-cover"
+                  sizes="(max-width:768px) 90vw, 45vw"
+                  priority
+                />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center">
+                  <svg viewBox="0 0 60 80" className="w-1/3 h-1/3 opacity-20" fill="white">
+                    <path d="M30 8Q22 16 18 26L8 72H52L42 26Q38 16 30 8Z"/>
+                    <circle cx="30" cy="5" r="5"/>
+                  </svg>
+                </div>
+              )}
+            </motion.div>
+          </AnimatePresence>
+
+          {/* Zoom hint */}
+          <div className="absolute bottom-3 right-3 bg-black/60 text-zinc-400 text-[0.6rem]
+            tracking-widest uppercase px-2 py-1 pointer-events-none">
+            Click to zoom
+          </div>
+
+          {/* AI badge */}
+          {aiTab && allImages[active] && (
+            <div className="absolute top-3 left-3 bg-gold/90 text-black text-[0.6rem]
+              font-bold tracking-widest uppercase px-2 py-1">
+              AI Generated
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Zoom lightbox */}
+      <AnimatePresence>
+        {zoomed && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[300] bg-black/95 flex items-center
+              justify-center cursor-zoom-out p-4"
+            onClick={() => setZoomed(false)}
+          >
+            <motion.div
+              initial={{ scale: 0.9 }}
+              animate={{ scale: 1 }}
+              exit={{ scale: 0.9 }}
+              className="relative w-full max-w-2xl"
+              style={{ aspectRatio:'3/4' }}
+            >
+              {allImages[active]?.url ? (
+                <Image src={allImages[active].url} alt={allImages[active].altText}
+                  fill className="object-contain" sizes="90vw" />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center"
+                  style={{ background: product.bgColor }}>
+                  <p className="text-zinc-500 text-sm tracking-widest uppercase">
+                    No image available
+                  </p>
+                </div>
+              )}
+            </motion.div>
+            <button
+              onClick={() => setZoomed(false)}
+              className="absolute top-4 right-4 text-zinc-400 hover:text-white"
+              aria-label="Close zoom"
+            >
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none"
+                stroke="currentColor" strokeWidth="1.5">
+                <line x1="18" y1="6" x2="6" y2="18"/>
+                <line x1="6" y1="6" x2="18" y2="18"/>
+              </svg>
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+// ─── Size Guide Modal ──────────────────────────────────────────────────────────
+
+function SizeGuideModal({ onClose }: { onClose: () => void }) {
+  const rows = [
+    { size:'XS', chest:'80-84', waist:'62-66', hips:'88-92' },
+    { size:'S',  chest:'84-88', waist:'66-70', hips:'92-96' },
+    { size:'M',  chest:'88-92', waist:'70-74', hips:'96-100' },
+    { size:'L',  chest:'92-96', waist:'74-78', hips:'100-104' },
+    { size:'XL', chest:'96-100',waist:'78-82', hips:'104-108' },
+  ];
+
+  return (
+    <motion.div
+      initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+      className="fixed inset-0 z-[300] bg-black/80 flex items-center
+        justify-center p-4"
+      onClick={onClose}
+    >
+      <motion.div
+        initial={{ y: 40, opacity: 0 }} animate={{ y: 0, opacity: 1 }}
+        exit={{ y: 20, opacity: 0 }}
+        className="bg-[#0D0D0D] border border-zinc-800 p-6 w-full max-w-md"
+        onClick={e => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between mb-5">
+          <h3 className="text-sm tracking-[0.3em] uppercase">Size Guide (cm)</h3>
+          <button onClick={onClose} className="text-zinc-500 hover:text-white">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none"
+              stroke="currentColor" strokeWidth="1.5">
+              <line x1="18" y1="6" x2="6" y2="18"/>
+              <line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+        </div>
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b border-zinc-800">
+              {['Size','Chest','Waist','Hips'].map(h => (
+                <th key={h} className="pb-2 text-left text-[0.65rem] tracking-widest
+                  uppercase text-zinc-500 font-normal">{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(r => (
+              <tr key={r.size} className="border-b border-zinc-800/50">
+                <td className="py-2.5 text-gold font-semibold text-xs">{r.size}</td>
+                <td className="py-2.5 text-zinc-300 text-xs">{r.chest}</td>
+                <td className="py-2.5 text-zinc-300 text-xs">{r.waist}</td>
+                <td className="py-2.5 text-zinc-300 text-xs">{r.hips}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </motion.div>
+    </motion.div>
+  );
+}
+
+// ─── Product Info Panel ────────────────────────────────────────────────────────
+
+function ProductInfo({ product }: { product: Product }) {
+  const [selectedSize,  setSelectedSize]  = useState<string | null>(null);
+  const [selectedColor, setSelectedColor] = useState(product.colors[0]);
+  const [qty,           setQty]           = useState(1);
+  const [sizeGuide,     setSizeGuide]     = useState(false);
+  const [addedToCart,   setAddedToCart]   = useState(false);
+  const [activeTab,     setActiveTab]     = useState<'details'|'care'>('details');
+  const { addItem }                       = useCartStore();
+  const infoRef = useRef<HTMLDivElement>(null);
+
+  const discount = product.compareAt
+    ? Math.round((1 - product.price / product.compareAt) * 100)
+    : null;
+
+  useEffect(() => {
+    if (!infoRef.current) return;
+    gsap.from(infoRef.current.children, {
+      opacity: 0, y: 25, stagger: 0.08, duration: 0.6, ease: 'power3.out',
+    });
+  }, []);
+
+  const handleAddToCart = () => {
+    if (!selectedSize) return;
+    addItem({
+      id:            product.id,
+      name:          product.name,
+      slug:          product.slug,
+      brand:         product.brand,
+      price:         product.price,
+      image:         product.images[0]?.url ?? null,
+      bgColor:       product.bgColor,
+      selectedColor: selectedColor.hex,
+      selectedSize,
+      qty,
+    });
+    setAddedToCart(true);
+    setTimeout(() => setAddedToCart(false), 2500);
+  };
+
+  const htgPrice = (product.price * Number(process.env.NEXT_PUBLIC_HTG_RATE ?? 130)).toFixed(0);
+
+  return (
+    <div ref={infoRef} className="flex flex-col gap-5">
+
+      {/* Brand + name */}
+      <div className="opacity-0">
+        <p className="text-[0.7rem] tracking-[0.35em] uppercase text-gold mb-1">
+          {product.brand}
+        </p>
+        <h1 className="text-[clamp(1.6rem,3.5vw,2.4rem)] font-light tracking-[0.08em]
+          uppercase text-white leading-tight">
+          {product.name}
+        </h1>
+      </div>
+
+      {/* Rating */}
+      <div className="flex items-center gap-3 opacity-0">
+        <StarRating rating={product.rating} />
+        <span className="text-sm text-gold font-semibold">{product.rating}</span>
+        <span className="text-xs text-zinc-500">({product.reviewCount} reviews)</span>
+      </div>
+
+      {/* Price */}
+      <div className="opacity-0">
+        <div className="flex items-baseline gap-3">
+          <span className="text-3xl font-semibold text-gold">${product.price}</span>
+          {product.compareAt && (
+            <span className="text-lg text-zinc-500 line-through">${product.compareAt}</span>
+          )}
+          {discount && (
+            <span className="bg-red-500/20 text-red-400 text-xs font-bold
+              tracking-widest uppercase px-2 py-0.5 border border-red-500/30">
+              -{discount}%
+            </span>
+          )}
+        </div>
+        <p className="text-xs text-zinc-500 mt-1">≈ HTG {htgPrice}</p>
+      </div>
+
+      <div className="h-px bg-zinc-800 opacity-0" />
+
+      {/* Color selector */}
+      <div className="opacity-0">
+        <div className="flex items-center justify-between mb-3">
+          <p className="text-[0.7rem] tracking-[0.25em] uppercase text-zinc-300">
+            Color
+          </p>
+          <p className="text-xs text-gold">{selectedColor.name}</p>
+        </div>
+        <div className="flex gap-2.5">
+          {product.colors.map(c => (
+            <button
+              key={c.hex}
+              onClick={() => setSelectedColor(c)}
+              aria-label={c.name}
+              title={c.name}
+              className={`relative w-8 h-8 rounded-full border-2 transition-all duration-200
+                ${selectedColor.hex === c.hex
+                  ? 'border-gold scale-110'
+                  : 'border-zinc-700 hover:border-zinc-400 hover:scale-105'}`}
+              style={{ background: c.hex }}
+            >
+              {selectedColor.hex === c.hex && (
+                <span className="absolute inset-0 rounded-full ring-1 ring-gold ring-offset-1
+                  ring-offset-[#0A0A0A]" />
+              )}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Size selector */}
+      <div className="opacity-0">
+        <div className="flex items-center justify-between mb-3">
+          <p className="text-[0.7rem] tracking-[0.25em] uppercase text-zinc-300">
+            Size
+          </p>
+          <button
+            onClick={() => setSizeGuide(true)}
+            className="text-[0.65rem] tracking-widest uppercase text-gold/70
+              hover:text-gold transition-colors duration-200 underline underline-offset-2"
+          >
+            Size Guide
+          </button>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {product.sizes.map(s => (
+            <button
+              key={s}
+              onClick={() => setSelectedSize(s)}
+              className={`min-w-[44px] h-10 px-3 border text-xs tracking-wider uppercase
+                transition-all duration-150
+                ${selectedSize === s
+                  ? 'border-gold text-gold bg-gold/10'
+                  : 'border-zinc-800 text-zinc-400 hover:border-zinc-500'}`}
+            >
+              {s}
+            </button>
+          ))}
+        </div>
+        {!selectedSize && (
+          <p className="text-[0.65rem] text-zinc-600 mt-2 tracking-wide">
+            Please select a size
+          </p>
+        )}
+      </div>
+
+      {/* Qty + CTA */}
+      <div className="opacity-0">
+        {/* Qty */}
+        <div className="flex items-center gap-4 mb-4">
+          <p className="text-[0.7rem] tracking-[0.25em] uppercase text-zinc-300">Qty</p>
+          <div className="flex items-center border border-zinc-800">
+            <button
+              onClick={() => setQty(q => Math.max(1, q - 1))}
+              className="w-10 h-10 text-zinc-400 hover:text-white hover:bg-zinc-800
+                transition-colors duration-150 text-lg"
+            >−</button>
+            <span className="w-10 text-center text-sm">{qty}</span>
+            <button
+              onClick={() => setQty(q => Math.min(product.stock, q + 1))}
+              className="w-10 h-10 text-zinc-400 hover:text-white hover:bg-zinc-800
+                transition-colors duration-150 text-lg"
+            >+</button>
+          </div>
+          <p className="text-[0.65rem] text-zinc-600 tracking-wide">
+            {product.stock} in stock
+          </p>
+        </div>
+
+        {/* Add to cart */}
+        <button
+          onClick={handleAddToCart}
+          disabled={!selectedSize}
+          className={`w-full py-4 text-[0.78rem] font-bold tracking-[0.3em] uppercase
+            transition-all duration-300 flex items-center justify-center gap-2
+            ${addedToCart
+              ? 'bg-green-500 text-white'
+              : selectedSize
+                ? 'bg-gold hover:bg-yellow-400 text-black'
+                : 'bg-zinc-800 text-zinc-500 cursor-not-allowed'}`}
+        >
+          {addedToCart ? (
+            <>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none"
+                stroke="currentColor" strokeWidth="2.5">
+                <polyline points="20 6 9 17 4 12"/>
+              </svg>
+              Added to Cart
+            </>
+          ) : 'Add to Cart'}
+        </button>
+
+        {/* Buy now (goes to checkout) */}
+        <Link
+          href="/checkout"
+          onClick={() => selectedSize && handleAddToCart()}
+          className={`mt-2 w-full py-4 border text-[0.78rem] font-bold tracking-[0.3em]
+            uppercase transition-colors duration-200 flex items-center justify-center
+            ${selectedSize
+              ? 'border-zinc-700 hover:border-gold text-zinc-300 hover:text-gold'
+              : 'border-zinc-800 text-zinc-600 pointer-events-none'}`}
+        >
+          Buy Now
+        </Link>
+      </div>
+
+      {/* Trust strip */}
+      <div className="grid grid-cols-3 gap-2 opacity-0">
+        {[
+          { icon: '🔒', text: 'Secure checkout' },
+          { icon: '💳', text: 'MonCash accepted' },
+          { icon: '💬', text: 'WhatsApp support' },
+        ].map(b => (
+          <div key={b.text} className="flex flex-col items-center gap-1 border
+            border-zinc-800/60 py-2.5 px-1">
+            <span className="text-lg">{b.icon}</span>
+            <span className="text-[0.58rem] text-zinc-500 tracking-wider uppercase
+              text-center leading-tight">{b.text}</span>
+          </div>
+        ))}
+      </div>
+
+      <div className="h-px bg-zinc-800 opacity-0" />
+
+      {/* Details & Care tabs */}
+      <div className="opacity-0">
+        <div className="flex border-b border-zinc-800 mb-4">
+          {(['details','care'] as const).map(tab => (
+            <button
+              key={tab}
+              onClick={() => setActiveTab(tab)}
+              className={`pb-2.5 mr-6 text-[0.7rem] tracking-[0.25em] uppercase border-b-2
+                transition-colors duration-200
+                ${activeTab === tab
+                  ? 'border-gold text-gold'
+                  : 'border-transparent text-zinc-500 hover:text-zinc-300'}`}
+            >
+              {tab === 'details' ? 'Product Details' : 'Care Instructions'}
+            </button>
+          ))}
+        </div>
+        <AnimatePresence mode="wait">
+          <motion.ul
+            key={activeTab}
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            className="space-y-2"
+          >
+            {(activeTab === 'details' ? product.details : product.care).map((item, i) => (
+              <li key={i} className="flex items-start gap-2.5 text-sm text-zinc-400">
+                <span className="text-gold text-xs mt-0.5 shrink-0">✦</span>
+                {item}
+              </li>
+            ))}
+          </motion.ul>
+        </AnimatePresence>
+      </div>
+
+      {/* Size guide modal */}
+      <AnimatePresence>
+        {sizeGuide && <SizeGuideModal onClose={() => setSizeGuide(false)} />}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+// ─── Related Products ──────────────────────────────────────────────────────────
+
+function RelatedProducts() {
+  return (
+    <section className="py-16 px-4 border-t border-zinc-800/60">
+      <div className="max-w-7xl mx-auto">
+        <div className="text-center mb-10">
+          <span className="block text-[0.7rem] tracking-[0.4em] text-gold uppercase mb-2">
+            You May Also Like
+          </span>
+          <h2 className="text-[clamp(1.3rem,3vw,2rem)] font-light tracking-[0.15em] uppercase">
+            Related Products
+          </h2>
+        </div>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+          {RELATED_PRODUCTS.map((p, i) => (
+            <motion.div
+              key={p.id}
+              initial={{ opacity: 0, y: 30 }}
+              whileInView={{ opacity: 1, y: 0 }}
+              viewport={{ once: true }}
+              transition={{ duration: 0.5, delay: i * 0.1 }}
+            >
+              <Link href={`/product/${p.slug}`} className="block group">
+                <div className="relative aspect-[3/4] overflow-hidden mb-3"
+                  style={{ background: p.bgColor }}>
+                  <div className="absolute inset-0 flex items-center justify-center opacity-20">
+                    <svg viewBox="0 0 60 80" className="w-1/3 h-1/3" fill="white">
+                      <path d="M30 8Q22 16 18 26L8 72H52L42 26Q38 16 30 8Z"/>
+                      <circle cx="30" cy="5" r="5"/>
+                    </svg>
+                  </div>
+                  {p.badge && (
+                    <span className={`absolute top-2 left-2 text-[0.6rem] font-bold
+                      tracking-widest uppercase px-2 py-0.5 z-10
+                      ${p.badge === 'Sale' ? 'bg-red-500 text-white' : 'bg-zinc-900 text-white'}`}>
+                      {p.badge}
+                    </span>
+                  )}
+                </div>
+                <p className="text-sm text-white group-hover:text-gold transition-colors
+                  duration-200 font-light line-clamp-1">{p.name}</p>
+                <div className="flex items-baseline gap-2 mt-1">
+                  <span className="text-sm text-gold">${p.price}</span>
+                  {p.compareAt && (
+                    <span className="text-xs text-zinc-500 line-through">${p.compareAt}</span>
+                  )}
+                </div>
+              </Link>
+            </motion.div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+// ─── Page ──────────────────────────────────────────────────────────────────────
+
+export default function ProductPage() {
+  const params  = useParams();
+  const slug    = params.slug as string;
+  const product = MOCK_PRODUCT; // replace: await prisma.product.findUnique({ where: { slug } })
+
+  if (!product) {
+    return (
+      <>
+        <Navbar />
+        <main className="min-h-screen bg-[#0A0A0A] pt-[60px] flex items-center justify-center">
+          <div className="text-center">
+            <p className="text-zinc-500 text-sm tracking-widest uppercase mb-4">
+              Product not found
+            </p>
+            <Link href="/shop"
+              className="text-gold text-xs tracking-widest uppercase underline
+                underline-offset-4">
+              Back to Shop
+            </Link>
+          </div>
+        </main>
+        <Footer />
+      </>
+    );
+  }
+
+  return (
+    <>
+      <Navbar />
+
+      <main className="min-h-screen bg-[#0A0A0A] pt-[60px]">
+
+        {/* Breadcrumb */}
+        <div className="max-w-7xl mx-auto px-4 md:px-6 py-4">
+          <nav aria-label="Breadcrumb"
+            className="flex items-center gap-2 text-[0.65rem] tracking-widest uppercase">
+            <Link href="/" className="text-zinc-600 hover:text-gold transition-colors duration-200">
+              Home
+            </Link>
+            <span className="text-zinc-700">/</span>
+            <Link href="/shop" className="text-zinc-600 hover:text-gold transition-colors duration-200">
+              Shop
+            </Link>
+            <span className="text-zinc-700">/</span>
+            <Link href={`/shop/${product.category}`}
+              className="text-zinc-600 hover:text-gold transition-colors duration-200 capitalize">
+              {product.category.replace('-', ' ')}
+            </Link>
+            <span className="text-zinc-700">/</span>
+            <span className="text-gold line-clamp-1">{product.name}</span>
+          </nav>
+        </div>
+
+        {/* Main grid */}
+        <div className="max-w-7xl mx-auto px-4 md:px-6 pb-16">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-8 lg:gap-14">
+            {/* Gallery */}
+            <ImageGallery product={product} />
+            {/* Info */}
+            <ProductInfo product={product} />
+          </div>
+        </div>
+
+        {/* Related */}
+        <RelatedProducts />
+
+      </main>
+
+      <Footer />
+    </>
+  );
+}
